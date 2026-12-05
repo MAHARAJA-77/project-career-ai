@@ -1,3 +1,6 @@
 .env
+venv/
+resume_outputs/
+__pycache__/
 *.pdf
 *.docx

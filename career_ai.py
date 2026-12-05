@@ -20,6 +20,7 @@ load_dotenv(dotenv_path=ENV_PATH, override=True)
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 DEFAULT_FALLBACK = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen")
 FALLBACK_MODELS_ENV = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-4-hydrogen,gemini-3.8-flash")
+OUTPUT_DIR_ENV = os.getenv("RESUME_OUTPUT_DIR", "").strip()
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
 
@@ -47,7 +48,11 @@ def _normalize_url(raw_url: str) -> Optional[str]:
     if cleaned.lower().startswith(("mailto:", "tel:")):
         return cleaned
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", cleaned):
-        if re.match(r"^(www\.|github\.com/|linkedin\.com/|gitlab\.com/|huggingface\.co/|drive\.google\.com/|docs\.google\.com/)", cleaned, re.IGNORECASE):
+        if re.match(
+            r"^(www\.|github\.com/|linkedin\.com/|gitlab\.com/|huggingface\.co/|drive\.google\.com/|docs\.google\.com/)",
+            cleaned,
+            re.IGNORECASE,
+        ):
             cleaned = f"https://{cleaned}"
         elif "." in cleaned and " " not in cleaned:
             cleaned = f"https://{cleaned}"
@@ -372,7 +377,6 @@ RESUME TEXT:
             error_context="structuring resume",
         )
 
-        # Ensure every link detected in the file is preserved in `links`
         existing_urls = {
             norm
             for item in structured.links
@@ -392,7 +396,6 @@ RESUME TEXT:
                 structured.links.append(ResumeLinkItem(label=label, url=norm))
                 existing_urls.add(norm)
 
-        # Auto-fill top-level github_url / linkedin_url / portfolio_url if detected in `links`
         for item in structured.links:
             norm = _normalize_url(item.url) or item.url.strip()
             lower_u = norm.lower()
@@ -406,7 +409,6 @@ RESUME TEXT:
             ):
                 structured.portfolio_url = norm
 
-        # Roll up experience responsibilities & achievements if top-level lists are empty
         rolled_resp: List[str] = list(structured.responsibilities)
         rolled_ach: List[str] = list(structured.achievements)
         for exp in structured.experience:
@@ -550,6 +552,43 @@ CANDIDATE PROFILE:
         }
 
 
+def save_resume_output(
+    result: dict,
+    resume_path: str | Path,
+    output_dir: Optional[str | Path] = None,
+) -> Path:
+    target_dir = (
+        Path(output_dir).expanduser().resolve()
+        if output_dir
+        else (
+            Path(OUTPUT_DIR_ENV).expanduser().resolve()
+            if OUTPUT_DIR_ENV
+            else Path(__file__).resolve().parent / "resume_outputs"
+        )
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    source_stem = Path(resume_path).stem
+    output_path = target_dir / f"{source_stem}_output.json"
+
+    serializable_payload = {
+        "main_section": {
+            **result["main_section"],
+            "fix_my_resume": result["main_section"]["fix_my_resume"].model_dump(),
+        },
+        "resume_section": {
+            **result["resume_section"],
+            "structured_resume": result["resume_section"]["structured_resume"].model_dump(),
+            "skill_groups": [sg.model_dump() for sg in result["resume_section"]["skill_groups"]],
+        },
+    }
+
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(serializable_payload, f, indent=2, ensure_ascii=False)
+
+    return output_path
+
+
 # ---------------------------------------------------------
 # 4. Local Test Runner
 # ---------------------------------------------------------
@@ -557,15 +596,17 @@ if __name__ == "__main__":
     cli_path = sys.argv[1] if len(sys.argv) > 1 else os.getenv("RESUME_PATH")
     cli_role = sys.argv[2] if len(sys.argv) > 2 else os.getenv("TARGET_ROLE", "Backend / AI Engineer")
     open_links_flag = "--open-links" in sys.argv[1:]
-    resume_path = Path(cli_path or "IK_Lakshana_resume.docx").expanduser().resolve()
+    resume_path = Path(cli_path or "Demo ATS Resume.docx").expanduser().resolve()
 
     if resume_path.exists():
         engine = ResumeAIEngine()
         result = engine.run_pipeline(resume_path, target_role=cli_role)
+        saved_file = save_resume_output(result, resume_path)
 
         main_sec = result["main_section"]
         resume_sec = result["resume_section"]
 
+        print(f"Saved JSON output to: {saved_file}")
         print("=========================================================")
         print("SECTION 1: MAIN (MISSED, FIX MY RESUME & KEY FEATURES)")
         print("=========================================================")
